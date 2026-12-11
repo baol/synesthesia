@@ -18,7 +18,9 @@
 //! - **entrance**: a layer comes in;
 //! - **everyone in**: the band is suddenly (nearly) complete;
 //! - **exit**: layers leave (a breakdown);
-//! - **release**: tension lets go.
+//! - **release**: tension lets go;
+//! - **breaking loose**: energy arrives where there was tension (the drop
+//!   after a build-up, the chorus a verse was leading to).
 //!
 //! Two things are mixes of these and measure nothing of their own:
 //!
@@ -47,12 +49,29 @@ const TOP_THERE: (f32, f32) = (0.1, 0.45);
 /// How much each layer counts in fullness: beat, bass, body, top, lead.
 const LAYER_WEIGHT: [f32; 5] = [0.2, 0.2, 0.2, 0.2, 0.2];
 /// Someone is in front from … to: the middle of the stereo image, 300 Hz–
-/// 3 kHz, this far (dB) under loud music. (The voice classifier alone hears
-/// half a voice in guitars and keyboards, and steps too little when one
-/// comes in.)
-const LEAD_THERE: (f32, f32) = (-18.0, -8.0);
-/// Energy: fullness, drive, loudness.
+/// 3 kHz, this far (dB) under the whole mix. Against the mix, not against a
+/// fixed level: masters differ by 15 dB, and a lead is whoever stands out of
+/// its own band. (The voice classifier alone hears half a voice in guitars
+/// and keyboards, and steps too little when one comes in.) It is held over
+/// the breath between two phrases (s).
+const LEAD_THERE: (f32, f32) = (-8.0, -2.0);
+const LEAD_HELD: f32 = 1.5;
+/// Energy: fullness, drive, loudness…
 const ENERGY_MIX: [f32; 3] = [0.4, 0.3, 0.3];
+/// …of which a band with nobody in front has this much: the rhythm section
+/// alone sits in the middle of the scale, and the top is for when someone
+/// sings or plays over it.
+const BACKING_ALONE: f32 = 0.55;
+/// In front, for the scale: the lead layer from … to, over a few bars (s to
+/// come, s to go), so the scale does not breathe with every phrase.
+const IN_FRONT: (f32, f32) = (0.35, 0.7);
+const FRONT_COMES: f32 = 1.0;
+const FRONT_GOES: f32 = 6.0;
+/// A song that has had nobody in front for this long (s) is taken to be one
+/// without a lead, and gets the whole scale; once someone is in front, their
+/// leaving counts again within `LEAD_KNOWN` seconds.
+const LEADLESS: f32 = 240.0;
+const LEAD_KNOWN: f32 = 10.0;
 /// A layer comes in: this far above its average of the last seconds, and
 /// this much there.
 const ENTER_JUMP: f32 = 0.35;
@@ -71,6 +90,18 @@ const THIN_FOR: f32 = 2.0;
 const EXIT_FALL: f32 = 0.28;
 /// Tension lets go: this far under what it was two seconds ago.
 const RELEASE_FALL: f32 = 0.3;
+/// Breaking loose: energy this far (… to) over its average of the last
+/// `BREAK_MEMORY` seconds (or a layer coming in, whichever is more), times the tension of the seconds before (from …
+/// to), times how high the energy now is (from … to: a piano swelling is
+/// no havoc). It fires past `BREAK_AT`, and not again for `BREAK_REST` seconds.
+const BREAK_RISE: (f32, f32) = (0.05, 0.2);
+/// A layer coming in counts in full with this much of a rise (from … to).
+const BREAK_WITH: (f32, f32) = (0.03, 0.09);
+const BREAK_INTO: (f32, f32) = (0.55, 0.8);
+const BREAK_TENSE: (f32, f32) = (0.2, 0.5);
+const BREAK_MEMORY: f32 = 6.0;
+const BREAK_AT: f32 = 0.35;
+const BREAK_REST: f32 = 6.0;
 /// The lift of an entrance fades over this long (s), and is at most this.
 const LIFT_FADE: f32 = 40.0;
 const LIFT_MOST: f32 = 0.3;
@@ -102,7 +133,7 @@ pub struct Heard {
     pub distorted: f32,
     /// A voice (singing or rap), 0..1.
     pub voice: f32,
-    /// The middle of the stereo image, 300 Hz–3 kHz, against loud music (dB).
+    /// The middle of the stereo image, 300 Hz–3 kHz, against the whole mix (dB).
     pub centre_db: f32,
     /// The lead line's pitch (Hz), 0 if none.
     pub lead_hz: f32,
@@ -125,9 +156,12 @@ pub struct AspectsOut {
     pub everyone_in: f32,
     pub exit: f32,
     pub release: f32,
+    pub loose: f32,
     /// The layers: beat, bass, body, top, lead (diagnostics).
     pub layers: [f32; 5],
-    /// Holding back and the lift (diagnostics).
+    /// How much of the scale the energy has (`BACKING_ALONE`..1), holding
+    /// back and the lift (diagnostics).
+    pub scale: f32,
     pub hold: f32,
     pub lift: f32,
 }
@@ -148,6 +182,14 @@ pub struct Aspects {
     exit_armed: bool,
     tension_past: f32,
     release_wait: f32,
+    /// Energy now and over the last seconds, the tension of the seconds
+    /// before, and the moment of breaking loose while it lasts.
+    energy_short: f32,
+    energy_long: f32,
+    tense_before: f32,
+    breaking: f32,
+    break_rest: f32,
+    break_spent: bool,
     /// The note the lead holds now (its average pitch, Hz), for how long (s),
     /// whether it has been counted, and the last settled note.
     held_hz: f32,
@@ -155,6 +197,9 @@ pub struct Aspects {
     counted: bool,
     last_hz: f32,
     front: f32,
+    /// How sure it is that this song has no lead, 0..1.
+    leadless: f32,
+    in_front: f32,
     moves: f32,
     voiceless: f32,
     pub out: AspectsOut,
@@ -185,7 +230,7 @@ impl Aspects {
 
     pub fn push(&mut self, ear: &EarOut, h: &Heard, dt: f32, gated: bool) {
         let o = &mut self.out;
-        for m in [&mut o.entrance, &mut o.everyone_in, &mut o.exit, &mut o.release] {
+        for m in [&mut o.entrance, &mut o.everyone_in, &mut o.exit, &mut o.release, &mut o.loose] {
             *m *= (-dt / MOMENT_FADE).exp();
         }
         o.lift *= (-dt / LIFT_FADE).exp();
@@ -219,7 +264,7 @@ impl Aspects {
         self.moves = follow(self.moves, moved / dt, dt, 2.0, 2.0);
         self.voiceless = if h.voice < 0.3 { self.voiceless + dt } else { 0.0 };
         let body = map(ear.ranges[1], BODY_THERE);
-        let front = follow(self.front, map(h.centre_db, LEAD_THERE), dt, 0.3, 0.3);
+        let front = follow(self.front, map(h.centre_db, LEAD_THERE), dt, 0.3, LEAD_HELD);
         self.front = front;
         let solo = if self.voiceless > 2.0 { map(self.moves, SOLO_MOVES) * (0.5 + 0.5 * front) } else { 0.0 };
 
@@ -245,6 +290,7 @@ impl Aspects {
             self.long = self.short;
         }
         if first {
+            (self.leadless, self.in_front) = (0.0, 0.0);
             self.armed = [true; 5];
             self.was_thin = true;
             self.thin_for = 0.0;
@@ -310,7 +356,38 @@ impl Aspects {
         o.layers = self.short[..5].try_into().unwrap();
         o.tension = tension;
         let mix = ENERGY_MIX[0] * o.fullness + ENERGY_MIX[1] * o.drive + ENERGY_MIX[2] * o.loudness;
-        o.energy = (mix + o.lift * (1.0 - mix)).clamp(0.0, 1.0);
+        self.in_front = follow(self.in_front, map(front, IN_FRONT), dt, FRONT_COMES, FRONT_GOES);
+        self.leadless = if self.in_front > 0.5 { follow(self.leadless, 0.0, dt, LEAD_KNOWN, LEAD_KNOWN) } else { follow(self.leadless, 1.0, dt, LEADLESS, LEADLESS) };
+        // A wall of distorted guitars is in front too, wherever it is panned.
+        o.scale = BACKING_ALONE + (1.0 - BACKING_ALONE) * self.in_front.max(self.leadless).max(o.heaviness);
+        o.energy = ((mix + o.lift * (1.0 - mix)) * o.scale).clamp(0.0, 1.0);
+
+        // Breaking loose: energy arrives, and there was tension before it.
+        self.energy_short = follow(self.energy_short, o.energy, dt, 0.5, 0.5);
+        self.energy_long = if self.heard < SETTLE { self.energy_short } else { follow(self.energy_long, o.energy, dt, BREAK_MEMORY, BREAK_MEMORY) };
+        let rise = self.energy_short - self.energy_long;
+        // Energy arriving: the rise, or a layer coming in. (Where the rhythm
+        // section already fills the scale, a voice coming in over it hardly
+        // moves the energy, and is the biggest thing that happens.)
+        let arriving = map(rise, BREAK_RISE).max(o.entrance * map(rise, BREAK_WITH));
+        let loose = arriving * map(self.tense_before, BREAK_TENSE) * map(self.energy_short, BREAK_INTO);
+        // The tension before the rise: while the energy is rising it stays
+        // as it was (the band that has just come in brings its own).
+        if rise < BREAK_RISE.0 {
+            self.tense_before = follow(self.tense_before, tension, dt, 4.0, 4.0);
+            // …and one rise breaks loose once.
+            self.break_spent = false;
+        }
+        self.break_rest -= dt;
+        // (Not while it is still building up: the swell of a build-up is not the drop.)
+        if loose > BREAK_AT && self.break_rest <= 0.0 && !self.break_spent && h.build < 0.4 {
+            (self.breaking, self.break_rest, self.break_spent) = (1.5, BREAK_REST, true);
+        }
+        if self.breaking > 0.0 {
+            // It keeps growing for a moment while the energy is still arriving.
+            self.breaking -= dt;
+            o.loose = o.loose.max(loose);
+        }
     }
 }
 
@@ -347,13 +424,13 @@ mod tests {
         let mut a = crate::analysis::Analyzer::new(scenarios::SAMPLE_RATE);
         let dt = crate::analysis::HOP as f32 / scenarios::SAMPLE_RATE;
         let mut out = Vec::new();
-        let mut was = [0.0f32; 4];
+        let mut was = [0.0f32; 5];
         let mut n = 0;
         for chunk in s.render().chunks(crate::analysis::HOP) {
             a.push(chunk, |f, _| {
                 n += 1;
-                let now = [f.entrance, f.everyone_in, f.exit, f.release];
-                for (i, name) in ["entrance", "everyone in", "exit", "release"].into_iter().enumerate() {
+                let now = [f.entrance, f.everyone_in, f.exit, f.release, f.loose];
+                for (i, name) in ["entrance", "everyone in", "exit", "release", "loose"].into_iter().enumerate() {
                     if now[i] > 0.5 && was[i] <= 0.5 {
                         out.push((n as f32 * dt, name));
                     }
@@ -391,6 +468,22 @@ mod tests {
     fn steady_music_has_no_moments() {
         let m = moments("syn-steady");
         assert!(m.iter().all(|(t, _)| *t < 4.0), "{m:?}");
+    }
+
+    #[test]
+    fn energy_arriving_after_a_build_up_breaks_loose() {
+        // Groove 0, build 16, gap 32, drop 33.
+        let m = moments("syn-build-drop");
+        assert_eq!(fired(&m, "loose", 33.0, 37.0), 1, "{m:?}");
+        assert_eq!(fired(&m, "loose", 5.0, 33.0), 0, "{m:?}");
+        // The band coming in after a calm intro: energy, but no tension before it.
+        let m = moments("syn-intro");
+        assert_eq!(fired(&m, "loose", 0.0, 40.0), 0, "{m:?}");
+        // Verse 0, chorus 16, verse 32, chorus 48, breakdown 64, chorus 72:
+        // only the breakdown holds anything back, and its chorus lands once.
+        let m = moments("syn-sections");
+        assert_eq!(fired(&m, "loose", 0.0, 72.0), 0, "{m:?}");
+        assert!(fired(&m, "loose", 72.0, 100.0) <= 1, "{m:?}");
     }
 
     #[test]
@@ -441,7 +534,7 @@ mod tests {
         let mut a = crate::analysis::Analyzer::new(rate as f32);
         let per = (rate as f32 / crate::analysis::HOP as f32) as usize * every;
         let mut acc = [0.0f32; 14];
-        let mut moments = [0.0f32; 5];
+        let mut moments = [0.0f32; 6];
         let mut hop = 0;
         println!("ASP    t energy  loud  full drive heavy  solo tensn  hold  lift | beat bass body  top lead | moments");
         for chunk in stereo.chunks(2 * crate::analysis::HOP) {
@@ -451,13 +544,13 @@ mod tests {
                 for (s, x) in acc.iter_mut().zip(v) {
                     *s += x / per as f32;
                 }
-                for (m, x) in moments.iter_mut().zip([f.entrance, f.everyone_in, f.exit, f.release, f.drop]) {
+                for (m, x) in moments.iter_mut().zip([f.entrance, f.everyone_in, f.exit, f.release, f.drop, f.loose]) {
                     *m = m.max(x);
                 }
                 if hop % per == 0 {
                     let t = hop / per * every;
                     if t >= from && t <= to {
-                        let names = ["ENTRANCE", "EVERYONE-IN", "EXIT", "RELEASE", "DROP"];
+                        let names = ["ENTRANCE", "EVERYONE-IN", "EXIT", "RELEASE", "DROP", "LOOSE"];
                         let fired: Vec<String> = names.iter().zip(moments).filter(|(_, m)| *m > 0.3).map(|(n, m)| format!("{n} {m:.1}")).collect();
                         println!(
                             "ASP {t:4}  {:.2}   {:.2}  {:.2}  {:.2}  {:.2}  {:.2}  {:.2}  {:.2}  {:.2} | {:.2} {:.2} {:.2} {:.2} {:.2} | {}",
@@ -465,7 +558,7 @@ mod tests {
                         );
                     }
                     acc = [0.0; 14];
-                    moments = [0.0; 5];
+                    moments = [0.0; 6];
                 }
             });
         }

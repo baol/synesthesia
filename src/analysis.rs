@@ -672,7 +672,9 @@ impl Analyzer {
             let mut v: Vec<f32> = self.flat_history.iter().copied().collect();
             self.flatness = median(&mut v);
         }
-        let heavy = smoothstep(MOSH_FLAT.0, MOSH_FLAT.1, self.flatness);
+        // …and loud there: a wall of guitars fills the middle of the spectrum.
+        // The hiss and hats over a kick and a bass alone are as noisy, and thin.
+        let heavy = smoothstep(MOSH_FLAT.0, MOSH_FLAT.1, self.flatness) * smoothstep(MOSH_BODY.0, MOSH_BODY.1, self.ear.out.ranges[1]);
         // Loud (not drive: onsets don't stand out in a wall of distorted guitars,
         // so activity reads low exactly there), on some beat, heavy.
         let parts = [smoothstep(0.5, 0.8, self.rel_loud), smoothstep(0.25, 0.5, f.pulse_clarity), heavy];
@@ -696,7 +698,7 @@ impl Analyzer {
         // stereo image, between 300 Hz and 3 kHz: its level against loud music.
         let (k0, k1) = ((300.0 / bin_hz) as usize, (3000.0 / bin_hz) as usize);
         let in_front: f32 = self.lead.power[k0..k1].iter().sum();
-        let centre = 10.0 * (in_front / self.ear.reference().max(1e-12) + 1e-9).log10();
+        let centre = 10.0 * (in_front + 1e-12).log10() - level_db;
         let heard = crate::aspects::Heard {
             centre_db: centre,
             pulse: f.pulse_clarity,
@@ -721,6 +723,7 @@ impl Analyzer {
         f.everyone_in = a.everyone_in;
         f.exit = a.exit;
         f.release = a.release;
+        f.loose = a.loose;
         self.raw.energy_parts = [a.loudness, a.fullness, a.drive, a.heaviness, a.lift];
         self.raw.layers = a.layers;
         self.raw.hold = a.hold;
@@ -903,6 +906,8 @@ const DROP_LEVEL: f32 = 0.55;
 const DROP_PULSE: f32 = 0.5;
 /// The mosh pit fades over this long (s)…
 const MOSH_FADE: f32 = 4.0;
+/// Heavy needs the middle range (300 Hz–2 kHz) this loud to the ear, from … to.
+const MOSH_BODY: (f32, f32) = (0.25, 0.5);
 /// …and it starting counts as a drop when it rises past `PIT_ON` after at
 /// least `PIT_LULL` s below `PIT_OFF`.
 const PIT_ON: f32 = 0.8;

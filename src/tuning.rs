@@ -75,10 +75,11 @@ pub enum Signal {
     EveryoneIn,
     Exit,
     Release,
+    Loose,
 }
 
 impl Signal {
-    pub const COUNT: usize = 33;
+    pub const COUNT: usize = 34;
     pub const ALL: [Signal; Self::COUNT] = [
         Signal::Loudness,
         Signal::Bass,
@@ -113,6 +114,7 @@ impl Signal {
         Signal::EveryoneIn,
         Signal::Exit,
         Signal::Release,
+        Signal::Loose,
     ];
 
     pub fn key(self) -> &'static str {
@@ -150,6 +152,7 @@ impl Signal {
             Signal::EveryoneIn => "everyone_in",
             Signal::Exit => "exit",
             Signal::Release => "let_go",
+            Signal::Loose => "break_loose",
         }
     }
 
@@ -188,6 +191,7 @@ impl Signal {
             Signal::EveryoneIn => "everyone in",
             Signal::Exit => "exit (layers leave)",
             Signal::Release => "release (tension lets go)",
+            Signal::Loose => "breaking loose (energy after tension)",
         }
     }
 }
@@ -243,6 +247,7 @@ impl Signals {
             Signal::EveryoneIn => f.everyone_in,
             Signal::Exit => f.exit,
             Signal::Release => f.release,
+            Signal::Loose => f.loose,
         }))
     }
 }
@@ -362,7 +367,7 @@ pub const TRANSFORMS: [TransformSpec; Transformation::COUNT] = [
     // When a crowd would start a mosh pit: the music crashing back in (a drop,
     // or rap bursting in after quiet), and for as long as it stays loud, heavy
     // and on a beat. Sudden, and it lingers a few seconds.
-    tf("havoc", "havoc (mosh pit)", &[(S::Drop, 1.0), (S::Mosh, 0.5), (S::RapEntry, 0.6), (S::EveryoneIn, 0.6)], 0.02, 3.0),
+    tf("havoc", "havoc (the music breaks loose)", &[(S::Drop, 1.0), (S::Loose, 0.8), (S::Mosh, 0.5), (S::RapEntry, 0.6), (S::EveryoneIn, 0.6)], 0.02, 3.0),
     // The lead line's pitch, smoothed over a note or two.
     tf("melody", "melody (lead pitch)", &[(S::MelodyPitch, 1.0)], 0.3, 0.5),
     // Harmony. Each chord change: sudden, fading over a second.
