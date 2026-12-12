@@ -93,6 +93,7 @@ USAGE: synestesia [OPTIONS]
 Audio source (default: the microphone):
   --file PATH            play a file through the speakers and react to it
   --mute                 with --file: react without playing it
+  --from TIME, --to TIME with --file: play only this part, looping (m:ss or seconds)
   --system               react to the computer's audio output
   --device NAME          use this input (part of its name)
   --list-devices         list the inputs and quit
@@ -147,12 +148,21 @@ fn number<T: std::str::FromStr>(option: &str, what: &str, value: &str) -> T {
     value.parse().unwrap_or_else(|_| fail(&format!("{option} needs {what}, got \"{value}\"")))
 }
 
+/// A time as `m:ss`, `h:mm:ss` or plain seconds, or a command-line mistake.
+fn time(option: &str, value: &str) -> f32 {
+    value
+        .split(':')
+        .try_fold(0.0f32, |acc, part| part.parse::<f32>().ok().filter(|v| *v >= 0.0).map(|v| acc * 60.0 + v))
+        .unwrap_or_else(|| fail(&format!("{option} needs a time like 6:30 or 390, got \"{value}\"")))
+}
+
 impl Config {
     pub fn from_args() -> Self {
         let mut cfg = Self::default();
         let mut args = std::env::args().skip(1);
         // `--mute` may come before `--file`.
         let mut mute_next = false;
+        let (mut from, mut to) = (None, None);
         while let Some(arg) = args.next() {
             let mut val = || args.next().unwrap_or_else(|| fail(&format!("{arg} needs a value")));
             let mut num = |what: &str| -> f32 { number(&arg, what, &val()) };
@@ -214,12 +224,14 @@ impl Config {
                 "--file" => {
                     let path = val().into();
                     let mute = matches!(cfg.live, Some(crate::audio::LiveSpec::File { mute: true, .. }));
-                    cfg.live = Some(crate::audio::LiveSpec::File { path, mute });
+                    cfg.live = Some(crate::audio::LiveSpec::File { path, mute, from: None, to: None });
                 }
                 "--mute" => match &mut cfg.live {
                     Some(crate::audio::LiveSpec::File { mute, .. }) => *mute = true,
                     _ => mute_next = true,
                 },
+                "--from" => from = Some(time(&arg, &val())),
+                "--to" => to = Some(time(&arg, &val())),
                 "--list-devices" => {
                     crate::audio::list_input_devices();
                     std::process::exit(0);
@@ -231,6 +243,17 @@ impl Config {
         }
         if mute_next && let Some(crate::audio::LiveSpec::File { mute, .. }) = &mut cfg.live {
             *mute = true;
+        }
+        if from.is_some() || to.is_some() {
+            let Some(crate::audio::LiveSpec::File { from: f, to: t, .. }) = &mut cfg.live else {
+                fail("--from and --to need --file");
+            };
+            if let (Some(a), Some(b)) = (from, to)
+                && b <= a
+            {
+                fail("--to must come after --from");
+            }
+            (*f, *t) = (from, to);
         }
         if let Some(solo) = cfg.solo.as_deref().and_then(crate::solo::find) {
             // Solos are for review: repeatable synthetic music, saved prefs untouched.
