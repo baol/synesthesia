@@ -138,6 +138,10 @@ fn update_meters(
         "source   {label}   scene {}   (M: cycle source, Tab: scene, 1-4/Space/B: poke, H: spectrum, Cmd-,: prefs, D: hide)\n",
         scene.label()
     );
+    if let Some((pos, len)) = live.as_ref().and_then(|l| l.progress()) {
+        let mmss = |t: f32| format!("{:02}:{:02}", t as u32 / 60, t as u32 % 60);
+        s += &format!("time     {} / {}\n", mmss(pos), mmss(len));
+    }
     s += &if f.level_db.is_finite() { format!("input    {:.1} dBFS\n", f.level_db) } else { "\n".into() };
     s += &format!("tempo    {:.0} BPM\n\nSIGNALS (music)\n", 60.0 + 120.0 * f.tempo);
     for sig in Signal::ALL {

@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -40,7 +40,8 @@ pub enum LiveSpec {
     Mic { device: Option<String> },
     /// Whatever the computer is playing, tapped before it reaches the speakers.
     System,
-    File { path: PathBuf, mute: bool },
+    /// `from`/`to` (seconds) limit playback to that part of the file, looping.
+    File { path: PathBuf, mute: bool, from: Option<f32>, to: Option<f32> },
 }
 
 /// A running live source. Dropping it stops the audio and analysis threads.
@@ -50,6 +51,30 @@ pub struct LiveAudio {
     // Mutex only to make the resource Sync; it's never contended.
     frames: Mutex<mpsc::Receiver<AudioFeatures>>,
     stop: Arc<AtomicBool>,
+    /// Playback position, for a file source.
+    clock: Arc<FileClock>,
+    is_file: bool,
+}
+
+/// Where file playback is, written by the audio callback.
+#[derive(Default)]
+struct FileClock {
+    /// Played position in milliseconds.
+    pos_ms: AtomicU64,
+    /// File length in milliseconds.
+    len_ms: AtomicU64,
+}
+
+impl LiveAudio {
+    /// (played, total) in seconds, for a file source.
+    pub fn progress(&self) -> Option<(f32, f32)> {
+        if !self.is_file {
+            return None;
+        }
+        let pos = self.clock.pos_ms.load(Ordering::Relaxed) as f32 / 1000.0;
+        let len = self.clock.len_ms.load(Ordering::Relaxed) as f32 / 1000.0;
+        Some((pos, len))
+    }
 }
 
 impl Drop for LiveAudio {
@@ -141,12 +166,17 @@ impl LiveAudio {
         let rb = HeapRb::<Stereo>::new(96_000);
         let (producer, consumer) = rb.split();
 
+        let clock = Arc::new(FileClock::default());
+        let is_file = matches!(spec, LiveSpec::File { .. });
+        let stream_clock = clock.clone();
         let stop_stream = stop.clone();
         thread::Builder::new().name("audio-stream".into()).spawn(move || {
             let result = match &spec {
                 LiveSpec::Mic { device } => mic_stream(device.as_deref(), producer),
                 LiveSpec::System => system_stream(producer),
-                LiveSpec::File { path, mute } => file_stream(path, *mute, producer),
+                LiveSpec::File { path, mute, from, to } => {
+                    file_stream(path, *mute, (*from, *to), producer, stream_clock)
+                }
             };
             match result {
                 Ok((stream, label, rate)) => {
@@ -187,7 +217,7 @@ impl LiveAudio {
             }
         })?;
 
-        Ok(Self { label, frames: Mutex::new(frames), stop })
+        Ok(Self { label, frames: Mutex::new(frames), stop, clock, is_file })
     }
 }
 
@@ -419,9 +449,16 @@ pub fn decode_file(path: &Path) -> Result<(Vec<f32>, usize, u32), AnyError> {
 /// Play a decoded file on the default output device, looping, and push the
 /// played signal (left and right) to the analyser. Resamples linearly if the device rate
 /// differs from the file's.
-fn file_stream(path: &Path, mute: bool, mut producer: Prod) -> Result<(cpal::Stream, String, u32), AnyError> {
+fn file_stream(
+    path: &Path,
+    mute: bool,
+    (from, to): (Option<f32>, Option<f32>),
+    mut producer: Prod,
+    clock: Arc<FileClock>,
+) -> Result<(cpal::Stream, String, u32), AnyError> {
     let (samples, file_ch, file_rate) = decode_file(path)?;
     let frames = samples.len() / file_ch;
+    clock.len_ms.store((frames as u64 * 1000) / file_rate as u64, Ordering::Relaxed);
 
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("no default output device")?;
@@ -433,7 +470,14 @@ fn file_stream(path: &Path, mute: bool, mut producer: Prod) -> Result<(cpal::Str
     let out_ch = config.channels as usize;
     let out_rate = config.sample_rate;
     let step = file_rate as f64 / out_rate as f64;
-    let mut pos = 0.0f64;
+    // The part to play, in file frames: [start, end).
+    let to_frame = |t: f32| ((t as f64 * file_rate as f64) as usize).min(frames);
+    let start = from.map_or(0, to_frame);
+    let end = to.map_or(frames, to_frame);
+    if start >= end {
+        return Err(format!("--from is past the end of the file ({:.0} s)", frames as f32 / file_rate as f32).into());
+    }
+    let mut pos = start as f64;
 
     let stream = device.build_output_stream(
         config,
@@ -443,7 +487,7 @@ fn file_stream(path: &Path, mute: bool, mut producer: Prod) -> Result<(cpal::Str
             for frame in data.chunks_exact_mut(out_ch) {
                 let i = pos as usize;
                 let frac = (pos - i as f64) as f32;
-                let j = (i + 1) % frames;
+                let j = if i + 1 >= end { start } else { i + 1 };
                 let sample = |ch: usize| {
                     let c = ch.min(file_ch - 1);
                     let a = samples[i * file_ch + c];
@@ -461,11 +505,12 @@ fn file_stream(path: &Path, mute: bool, mut producer: Prod) -> Result<(cpal::Str
                     n = 0;
                 }
                 pos += step;
-                if pos >= frames as f64 {
-                    pos -= frames as f64;
+                if pos >= end as f64 {
+                    pos -= (end - start) as f64;
                 }
             }
             producer.push_slice(&pairs[..n]);
+            clock.pos_ms.store((pos * 1000.0 / file_rate as f64) as u64, Ordering::Relaxed);
         },
         |e| eprintln!("audio output error: {e}"),
         None,
@@ -473,5 +518,10 @@ fn file_stream(path: &Path, mute: bool, mut producer: Prod) -> Result<(cpal::Str
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let secs = frames as f32 / file_rate as f32;
     let muted = if mute { ", muted" } else { "" };
-    Ok((stream, format!("file: {name} ({secs:.0} s, {file_rate} Hz{muted})"), out_rate))
+    let mmss = |f: usize| {
+        let t = f / file_rate as usize;
+        format!("{}:{:02}", t / 60, t % 60)
+    };
+    let part = if (start, end) != (0, frames) { format!(", playing {}-{}", mmss(start), mmss(end)) } else { String::new() };
+    Ok((stream, format!("file: {name} ({secs:.0} s, {file_rate} Hz{muted}{part})"), out_rate))
 }
