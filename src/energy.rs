@@ -74,6 +74,12 @@ const RISE_ACTIVITY: (f32, f32) = (0.02, 0.09);
 const LOW_OUT: f32 = 0.3;
 /// The trends behind the build-up start this long (s) into a song.
 const TREND_START: f32 = 2.0;
+/// A jump, not a build-up: the level (dB) or the brightness (octaves) over
+/// [`JUMP_OVER`] seconds this far above the last second's; the trends start
+/// again once it is in, [`JUMP_IN`] seconds later.
+const JUMP: (f32, f32) = (5.0, 0.8);
+const JUMP_OVER: f32 = 0.25;
+const JUMP_IN: f32 = 1.0;
 /// Silence this long (s) starts a new song.
 const NEW_SONG: f32 = 3.0;
 
@@ -194,6 +200,10 @@ pub struct Energy {
     activity: Trend,
     /// How long (s, up to 4) the low end has been missing.
     low_out: f32,
+    /// Level, brightness and activity over the last quarter second, and how
+    /// long (s) a jump is still coming in.
+    quick: [f32; 3],
+    jumped: f32,
     pub out: EnergyOut,
 }
 
@@ -213,6 +223,8 @@ impl Default for Energy {
             bright: Trend::default(),
             activity: Trend::default(),
             low_out: 0.0,
+            quick: [f32::NAN; 3],
+            jumped: 0.0,
             out: EnergyOut::default(),
         }
     }
@@ -249,6 +261,8 @@ impl Energy {
             self.arrived = 0.0;
             self.low_out = 0.0;
             self.heard = 0.0;
+            self.quick = [f32::NAN; 3];
+            self.jumped = 0.0;
         }
         // A song starting is no build-up: the trends start once it is going.
         if self.heard < TREND_START && self.heard + dt >= TREND_START {
@@ -297,9 +311,26 @@ impl Energy {
         o.energy = follow(o.energy, energy, dt, 0.15, 0.15);
 
         // The build-up.
-        self.level.step(db(level(&band_power).max(1e-10)), dt);
-        self.bright.step(bright, dt);
-        self.activity.step(flux, dt);
+        // A jump is no build-up: the band back at once after a break, a
+        // filter opening. A build-up rises by a dB or so a second; where the
+        // level or the brightness of the last quarter second stands far over
+        // the last second's, the trends start again from there once it is in.
+        let now = [db(level(&band_power).max(1e-10)), bright, flux];
+        for (q, x) in self.quick.iter_mut().zip(now) {
+            *q = if q.is_nan() { x } else { follow(*q, x, dt, JUMP_OVER, JUMP_OVER) };
+        }
+        if self.quick[0] - self.level.short > JUMP.0 || self.quick[1] - self.bright.short > JUMP.1 {
+            self.jumped = JUMP_IN;
+        }
+        if self.jumped > 0.0 {
+            self.jumped -= dt;
+            self.level = Trend::start(self.quick[0]);
+            self.bright = Trend::start(self.quick[1]);
+            self.activity = Trend::start(self.quick[2]);
+        }
+        self.level.step(now[0], dt);
+        self.bright.step(now[1], dt);
+        self.activity.step(now[2], dt);
         let rising = 0.5 * map(self.level.rise(), RISE_LEVEL)
             + 0.5 * map(self.bright.rise(), RISE_BRIGHT)
             + 0.4 * map(self.activity.rise() / self.activity.long.max(0.02), RISE_ACTIVITY);

@@ -35,8 +35,8 @@ const THRESHOLD_DB: f32 = 60.0;
 /// The ear's reference: the level of loud music. It starts at what a
 /// mastered recording gives (a file, the computer's output) and follows the
 /// loudest the stream has been, forgetting this slowly (s): a quiet intro
-/// reads quiet, a quiet recording stays quiet, and a microphone far from the
-/// music is brought within reach in seconds.
+/// reads quiet; a quiet recording (a whole mix, well under the reference)
+/// and a microphone far from the music are brought within reach in seconds.
 pub const REFERENCE_START: f32 = 0.15;
 /// It comes down towards the loudest of the last ten seconds by this many dB
 /// a second; faster while it is more than `REFERENCE_FAR` dB above it (a
@@ -44,6 +44,15 @@ pub const REFERENCE_START: f32 = 0.15;
 const REFERENCE_FALL: f32 = 0.03;
 const REFERENCE_FALL_FAR: f32 = 3.0;
 const REFERENCE_FAR: f32 = 20.0;
+/// A whole mix: the weakest third of the bands within this many dB of the
+/// strongest, for this long (s). Then the reference comes down by
+/// `REFERENCE_FALL_WHOLE` dB a second to within `REFERENCE_NEAR` dB of the music.
+const WHOLE_MIX_DB: f32 = 25.0;
+const WHOLE_FOR: f32 = 3.0;
+const REFERENCE_FALL_WHOLE: f32 = 1.0;
+const REFERENCE_NEAR: f32 = 8.0;
+/// Music's level moves this much (dB, on average, against its last second); hiss does not.
+const MUSIC_MOVES: f32 = 0.8;
 /// Masking: a band's excitation spreads to its neighbours, falling by this
 /// many dB per band upwards and downwards.
 const SPREAD_UP_DB: f32 = 12.0;
@@ -103,6 +112,11 @@ pub struct Ear {
     reference: f32,
     /// The loudest of the last ten seconds.
     recent: f32,
+    /// The bands' excitation over the last seconds, and how long (s) it has been a whole mix.
+    average: [f32; BANDS],
+    whole_for: f32,
+    steady: f32,
+    moving: f32,
     specific: [f32; BANDS],
     /// The bands' loudness over the last `HIT_HOPS` hops, and the oldest's place.
     past: [[f32; BANDS]; HIT_HOPS],
@@ -132,7 +146,7 @@ impl Ear {
             weight[b] = 10f32.powf(0.5 * a_weight_db((lo * hi).sqrt()) / 10.0);
             lo = hi;
         }
-        Self { bins, weight, reference: REFERENCE_START, recent: 0.0, specific: [0.0; BANDS], past: [[0.0; BANDS]; HIT_HOPS], oldest: 0, jump, started: false, out: EarOut::default() }
+        Self { bins, weight, reference: REFERENCE_START, recent: 0.0, average: [0.0; BANDS], whole_for: 0.0, steady: 0.0, moving: 0.0, specific: [0.0; BANDS], past: [[0.0; BANDS]; HIT_HOPS], oldest: 0, jump, started: false, out: EarOut::default() }
     }
 
     /// The level of loud music, in the units of the power spectrum.
@@ -159,8 +173,24 @@ impl Ear {
         }
         if !gated {
             self.recent = if total > self.recent { follow(self.recent, total, dt, 0.5, 0.5) } else { follow(self.recent, total, dt, 10.0, 10.0) };
+            // A whole mix (lows, middle and top all there) well under the
+            // reference is a quiet recording, not a quiet passage: those are
+            // thin. It is brought to within `REFERENCE_NEAR` dB.
+            for (a, e) in self.average.iter_mut().zip(excitation) {
+                *a = follow(*a, e, dt, 2.0, 2.0);
+            }
+            let third = BANDS / 3;
+            let parts = [&self.average[..third], &self.average[third..2 * third], &self.average[2 * third..]].map(|p| p.iter().sum::<f32>());
+            let (least, most) = (parts.iter().copied().fold(f32::MAX, f32::min), parts.iter().copied().fold(0.0, f32::max));
+            let whole = least > most * 10f32.powf(-WHOLE_MIX_DB / 10.0);
+            self.whole_for = if whole { self.whole_for + dt } else { 0.0 };
+            // (Hiss is a whole mix too, and steady: music moves, by a dB or more from one moment to the next.)
+            self.steady = follow(self.steady, total, dt, 1.0, 1.0);
+            let moved = (10.0 * ((total + 1e-12) / (self.steady + 1e-12)).log10()).abs();
+            self.moving = follow(self.moving, moved, dt, 3.0, 3.0);
+            let quiet_recording = self.whole_for > WHOLE_FOR && self.moving > MUSIC_MOVES && self.reference > self.recent * 10f32.powf(REFERENCE_NEAR / 10.0);
             let far = self.reference > self.recent * 10f32.powf(REFERENCE_FAR / 10.0);
-            let fall = if far { REFERENCE_FALL_FAR } else { REFERENCE_FALL };
+            let fall = if far { REFERENCE_FALL_FAR } else if quiet_recording { REFERENCE_FALL_WHOLE } else { REFERENCE_FALL };
             self.reference = (self.reference * 10f32.powf(-fall * dt / 10.0)).max(self.recent);
         }
         let threshold = (self.reference * 10f32.powf(-THRESHOLD_DB / 10.0)).max(1e-12);

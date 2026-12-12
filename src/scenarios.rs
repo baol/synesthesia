@@ -42,6 +42,12 @@ pub struct Section {
     /// The keyboard holds each chord (a pad swelling in) and is not restruck
     /// on every beat.
     pub held: bool,
+    /// A sung line in front: long notes with vibrato, in phrases with a breath between.
+    pub voice: bool,
+    /// A lead instrument running up and down in sixteenths.
+    pub solo: bool,
+    /// A wall of distorted guitars: power chords driven into clipping.
+    pub wall: bool,
     /// Where this section sits in its run of sections with the same label
     /// (0 = the run's start … 1 = its end): swells, rolls and risers span
     /// the whole run.
@@ -65,6 +71,9 @@ impl Section {
             overtones: 5,
             sixteenths: false,
             held: false,
+            voice: false,
+            solo: false,
+            wall: false,
             span: (0.0, 1.0),
         }
     }
@@ -203,6 +212,7 @@ impl Scenario {
             let n = (s.beats * beat * sr).round() as usize;
             let mut last_noise = 0.0;
             let mut riser_phase = 0.0f32;
+            let mut voice_phase = 0.0f32;
             for i in 0..n {
                 let t = i as f32 / sr;
                 let along = s.span.0 + (s.span.1 - s.span.0) * i as f32 / n as f32;
@@ -232,9 +242,60 @@ impl Scenario {
                     let f = hz(note);
                     x += 0.09 * env * ((tau * f * t).sin() + 0.4 * (tau * 2.0 * f * t).sin() + 0.2 * (tau * 3.0 * f * t).sin());
                 }
+                if s.voice && !s.notes.is_empty() {
+                    // Two bars a phrase: three long notes and a breath.
+                    let phrase = 8.0 * beat;
+                    let tp = t % phrase;
+                    let (k, tn) = ((tp / (2.0 * beat)) as usize, tp % (2.0 * beat));
+                    if k < 3 {
+                        let note = s.notes[[0usize, 2, 1][k] % s.notes.len()] + 12;
+                        let vibrato = 0.25 / 12.0 * (tau * 5.5 * t).sin() * (tn / 0.4).min(1.0);
+                        let f = hz(note) * 2f32.powf(vibrato);
+                        voice_phase += tau * f / sr;
+                        let env = (tn / 0.06).min(1.0) * ((2.0 * beat - tn) / 0.12).clamp(0.0, 1.0);
+                        // Harmonics shaped by two formants (about 700 and 1200 Hz, an "ah").
+                        for h in 1..=10 {
+                            let fh = f * h as f32;
+                            let formant = (-((fh - 700.0) / 300.0).powi(2)).exp() + 0.6 * (-((fh - 1200.0) / 350.0).powi(2)).exp() + 0.08;
+                            x += 0.3 * env * formant / (h as f32).sqrt() * (voice_phase * h as f32).sin();
+                        }
+                    }
+                }
+                if s.solo && !s.notes.is_empty() {
+                    let step = beat / 4.0;
+                    let (k, te) = ((t / step) as usize, t % step);
+                    // Up two octaves through the chord and back.
+                    let run = [0usize, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1];
+                    let i = run[k % run.len()];
+                    let note = s.notes[i % s.notes.len()] + 12 + 12 * (i / s.notes.len()) as i32;
+                    let f = hz(note);
+                    let env = (te / 0.008).min(1.0) * (0.6 + 0.4 * (-te / 0.1).exp());
+                    x += 0.2 * env * ((tau * f * t).sin() + 0.5 * (tau * 2.0 * f * t).sin() + 0.3 * (tau * 3.0 * f * t).sin() + 0.15 * (tau * 4.0 * f * t).sin());
+                }
+                if s.wall {
+                    if let Some(b) = s.bass {
+                        // Four takes of a guitar on a power chord (root, fifth, octave) in eighths,
+                        // each a little out of tune with the others, clipped hard: the
+                        // partials beat and intermodulate into a dense, noisy spectrum.
+                        let te = t % (beat / 2.0);
+                        let env = 0.55 + 0.45 * (-te / 0.15).exp();
+                        for (tune, pick) in [(0.994f32, 0.31f32), (1.007, 0.77), (0.999, 0.13), (1.003, 0.52)] {
+                            let mut g = 0.0;
+                            for (semis, detune) in [(12, 1.0), (19, 1.004), (24, 0.997), (31, 1.002)] {
+                                let f = hz(b + semis) * detune * tune;
+                                g += ((f * t + pick) % 1.0) * 2.0 - 1.0;
+                            }
+                            x += 0.12 * (25.0 * env * g).tanh();
+                        }
+                    }
+                }
                 let white = noise();
                 let hiss = white - last_noise;
                 last_noise = white;
+                if s.wall {
+                    // The drummer rides the crash.
+                    x += 0.09 * (0.6 + 0.4 * (-in_beat / 0.2).exp()) * hiss;
+                }
                 if s.kick {
                     let phase = tau * (50.0 * in_beat + 90.0 * 0.03 * (1.0 - (-in_beat / 0.03).exp()));
                     x += 0.5 * (-in_beat / 0.12).exp() * phase.sin();
@@ -465,9 +526,85 @@ impl Scenario {
     }
 }
 
+/// What the scorecard needs beyond the above: someone in front, a solo, a
+/// wall of guitars, a piano alone, two drops.
+pub fn accuracy() -> Vec<Scenario> {
+    let groove = |s: &mut Section| {
+        band(s);
+        s.sixteenths = true;
+        s.overtones = 8;
+        s.gain = (1.1, 1.1);
+    };
+    let full = |s: &mut Section| {
+        groove(s);
+        s.melody = true;
+    };
+    let song = |label: &'static str, bars: usize, with: &dyn Fn(&mut Section)| {
+        let row = ["C", "G", "Am", "F"].iter().cycle().take(bars).map(|c| format!("{label}={c}")).collect::<Vec<_>>().join(" ");
+        Scenario::new("", "", 120.0).chords(&row, 4.0, with)
+    };
+    let build = |bars: usize| {
+        song("build", bars, &|s| {
+            s.bass = None;
+            s.roll = true;
+            s.riser = true;
+            s.overtones = 3;
+            s.gain = (0.35, 1.0);
+        })
+    };
+    vec![
+        song("groove", 12, &groove)
+            .then(song("voice", 12, &|s| {
+                groove(s);
+                s.voice = true;
+            }))
+            .then(song("groove", 8, &groove))
+            .named("syn-voice-in", "A groove (drums, bass, keys), then a voice comes in over it, in phrases; then the groove alone again. Energy: in the middle for the groove, clearly higher with the voice, and back."),
+        song("groove", 8, &groove)
+            .then(song("solo", 8, &|s| {
+                groove(s);
+                s.solo = true;
+            }))
+            .then(song("groove", 8, &groove))
+            .named("syn-solo", "A groove; then a lead instrument runs up and down over it for 16 s; then the groove alone. Solo: high during the runs only."),
+        song("clean", 8, &full)
+            .then(song("heavy", 8, &|s| {
+                band(s);
+                s.wall = true;
+                s.overtones = 0;
+                s.gain = (1.2, 1.2);
+            }))
+            .then(song("clean", 8, &full))
+            .named("syn-heavy", "A clean band; then drums and a wall of distorted guitars; then the clean band. Heaviness: high in the wall only."),
+        song("soft", 4, &|s| {
+            s.bass = None;
+            s.gain = (0.4, 0.4);
+        })
+        .then(song("loud", 4, &|s| {
+            s.overtones = 8;
+            s.gain = (1.3, 1.3);
+        }))
+        .times(3)
+        .named("syn-piano", "A piano alone, soft and loud by turns, with no drums. It gets louder, but nothing breaks loose and no band comes in."),
+        song("groove", 8, &full)
+            .then(build(8))
+            .then(song("drop", 8, &full))
+            .then(song("calm", 4, &|s| {
+                s.bass = None;
+                s.overtones = 3;
+                s.held = true;
+                s.gain = (0.5, 0.5);
+            }))
+            .then(build(4))
+            .then(song("drop", 8, &full))
+            .named("syn-two-drops", "A groove, a build-up and a drop with no gap; a calm stretch, a shorter build-up and a second drop. Breaking loose at both drops, and nowhere else."),
+    ]
+}
+
 pub fn all() -> Vec<Scenario> {
     let mut v = harmony();
     v.extend(energy());
+    v.extend(accuracy());
     v
 }
 

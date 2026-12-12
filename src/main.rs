@@ -37,6 +37,8 @@ mod prefs;
 mod render;
 mod sand;
 mod scenarios;
+#[cfg(test)]
+mod scorecard;
 mod scene;
 mod solo;
 mod spectrum_view;
