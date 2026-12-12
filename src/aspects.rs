@@ -18,7 +18,9 @@
 //! - **entrance**: a layer comes in;
 //! - **everyone in**: the band is suddenly (nearly) complete;
 //! - **exit**: layers leave (a breakdown);
-//! - **release**: tension lets go.
+//! - **release**: tension lets go;
+//! - **breaking loose**: energy arrives where there was tension (the drop
+//!   after a build-up, the chorus a verse was leading to).
 //!
 //! Two things are mixes of these and measure nothing of their own:
 //!
@@ -47,19 +49,67 @@ const TOP_THERE: (f32, f32) = (0.1, 0.45);
 /// How much each layer counts in fullness: beat, bass, body, top, lead.
 const LAYER_WEIGHT: [f32; 5] = [0.2, 0.2, 0.2, 0.2, 0.2];
 /// Someone is in front from … to: the middle of the stereo image, 300 Hz–
-/// 3 kHz, this far (dB) under loud music. (The voice classifier alone hears
-/// half a voice in guitars and keyboards, and steps too little when one
-/// comes in.)
-const LEAD_THERE: (f32, f32) = (-18.0, -8.0);
-/// Energy: fullness, drive, loudness.
+/// 3 kHz, this far (dB) under the whole mix. Against the mix, not against a
+/// fixed level: masters differ by 15 dB, and a lead is whoever stands out of
+/// its own band. (The voice classifier alone hears half a voice in guitars
+/// and keyboards, and steps too little when one comes in.) It is averaged
+/// over this long (s).
+const LEAD_THERE: (f32, f32) = (-11.0, -5.0);
+const LEAD_OVER: f32 = 2.0;
+/// A wall of sound: the ear's level from … to (above `LOUD`: every band
+/// full). It drives this much, whatever the drums show.
+const WALL: (f32, f32) = (0.72, 0.88);
+const WALL_DRIVES: f32 = 0.8;
+/// Energy: fullness, drive, loudness…
 const ENERGY_MIX: [f32; 3] = [0.4, 0.3, 0.3];
+/// …of which a rhythm section alone has this much: a kick, a bass and hats
+/// sit in the middle of the scale, and the top is for when someone sings or
+/// plays over it, or the middle of the spectrum is packed full.
+const BACKING_ALONE: f32 = 0.4;
+/// In front, for the scale: the lead layer from … to, over a few bars (s to
+/// come, s to go), so the scale does not breathe with every phrase.
+const IN_FRONT: (f32, f32) = (0.35, 0.7);
+const FRONT_COMES: f32 = 1.0;
+const FRONT_GOES: f32 = 6.0;
+/// The rhythm section for the scale: drums with no bass under them count
+/// this much; it is gone within this long (s).
+const NO_BASS: f32 = 0.3;
+/// What is in front lifts the energy only over a rhythm section that is
+/// there: under the first it counts for nothing, from the second in full
+/// (a voice over drums with the bass gone is no lift, by ear).
+const RHYTHM_THERE: (f32, f32) = (0.5, 0.8);
+/// The pulse clarity from which hits count as a beat for the scale (from … to).
+const ON_BEAT: (f32, f32) = (0.2, 0.5);
+/// A clear pulse is remembered this long (s).
+const PULSE_KEPT: f32 = 20.0;
+const RHYTHM_GOES: f32 = 2.0;
+/// Packed full: all of 300 Hz–3 kHz, wherever it is panned, against the
+/// ear's reference (dB), averaged like the lead. Guitars left and right, a
+/// wall of synths: nobody is in the centre, and nothing is missing.
+const MIDDLE_FULL: (f32, f32) = (-7.0, -3.0);
+/// A song that has had nobody in front for this long (s) is taken to be one
+/// without a lead, and gets the whole scale; once someone is in front, their
+/// leaving counts again within `LEAD_KNOWN` seconds.
+const LEADLESS: f32 = 180.0;
+/// …counted from this far into the song (s): an intro is not a song without a lead.
+const LEAD_WAIT: f32 = 75.0;
+const LEAD_KNOWN: f32 = 10.0;
 /// A layer comes in: this far above its average of the last seconds, and
 /// this much there.
 const ENTER_JUMP: f32 = 0.35;
-const ENTER_LEVEL: f32 = 0.6;
+const ENTER_LEVEL: f32 = 0.45;
+/// …and most of that within this long (s): a swell is not an entrance.
+const ENTER_WITHIN: f32 = 0.8;
+const ENTER_QUICK: f32 = 0.3;
+/// …from nothing: the layer has not been above this for a while (it is
+/// forgotten over this long, s).
+const ENTER_ABSENT: f32 = 0.35;
+const ENTER_GONE: f32 = 7.0;
 /// No moments in the first seconds of a song (the beat takes that long to
 /// be found), and a layer that came in cannot come in again for a while.
 const SETTLE: f32 = 5.0;
+/// The beat tracker needs about this long (s) to find a beat.
+const PULSE_FOUND: f32 = 8.0;
 const ENTER_REST: f32 = 6.0;
 /// Layers are compared with their average over this long (s).
 const LAYER_MEMORY: f32 = 6.0;
@@ -67,10 +117,38 @@ const LAYER_MEMORY: f32 = 6.0;
 const EVERYONE: (f32, f32) = (0.8, 0.62);
 /// …for at least this long (s): a bar's rest is not a breakdown.
 const THIN_FOR: f32 = 2.0;
+/// Or the rhythm section alone missing for this long (s).
+const THIN_RHYTHM: f32 = 8.0;
+/// How long a lead is remembered through a break (s).
+const LEAD_REMEMBERED: f32 = 40.0;
 /// Layers leaving: fullness this far under its average.
-const EXIT_FALL: f32 = 0.28;
-/// Tension lets go: this far under what it was two seconds ago.
+const EXIT_FALL: f32 = 0.24;
+/// Or this share of what was playing.
+const EXIT_SHARE: f32 = 0.6;
+/// A fall from the most there has been lately counts this much.
+const EXIT_SLOW: f32 = 0.75;
+const EXIT_OVER: f32 = 8.0;
+/// And never less than this.
+const EXIT_LEAST: f32 = 0.15;
+/// Tension lets go: what was held (a build-up, a beat with layers missing,
+/// the harmony as it is over this many seconds) falls this far under what it
+/// was two seconds ago.
 const RELEASE_FALL: f32 = 0.3;
+const RELEASE_OVER: f32 = 6.0;
+/// Breaking loose: energy this far (… to) over its average of the last
+/// `BREAK_MEMORY` seconds (or a layer coming in, whichever is more), times the tension of the seconds before (from …
+/// to), times how high the energy now is (from … to: a piano swelling is
+/// no havoc). It fires past `BREAK_AT`, and not again for `BREAK_REST` seconds.
+const BREAK_RISE: (f32, f32) = (0.05, 0.2);
+/// A layer coming in counts in full with this much of a rise (from … to).
+const BREAK_WITH: (f32, f32) = (0.03, 0.09);
+const BREAK_INTO: (f32, f32) = (0.55, 0.8);
+const BREAK_TENSE: (f32, f32) = (0.2, 0.5);
+const BREAK_MEMORY: f32 = 6.0;
+/// Everyone coming in counts as energy arriving for this long (s).
+const BAND_ARRIVES: f32 = 2.0;
+const BREAK_AT: f32 = 0.35;
+const BREAK_REST: f32 = 6.0;
 /// The lift of an entrance fades over this long (s), and is at most this.
 const LIFT_FADE: f32 = 40.0;
 const LIFT_MOST: f32 = 0.3;
@@ -102,13 +180,19 @@ pub struct Heard {
     pub distorted: f32,
     /// A voice (singing or rap), 0..1.
     pub voice: f32,
-    /// The middle of the stereo image, 300 Hz–3 kHz, against loud music (dB).
+    /// The middle of the stereo image, 300 Hz–3 kHz, against the whole mix (dB).
     pub centre_db: f32,
+    /// All of 300 Hz–3 kHz, wherever it is panned, against the ear's reference (dB).
+    pub middle_db: f32,
+    /// The whole mix (dBFS).
+    pub level_db: f32,
     /// The lead line's pitch (Hz), 0 if none.
     pub lead_hz: f32,
     /// Tension from the harmony and the build-up, 0..1, and the build-up alone.
     pub tension: f32,
     pub build: f32,
+    /// Tension from the harmony alone.
+    pub harmony: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -125,9 +209,12 @@ pub struct AspectsOut {
     pub everyone_in: f32,
     pub exit: f32,
     pub release: f32,
+    pub loose: f32,
     /// The layers: beat, bass, body, top, lead (diagnostics).
     pub layers: [f32; 5],
-    /// Holding back and the lift (diagnostics).
+    /// How much of the scale the energy has (`BACKING_ALONE`..1), holding
+    /// back and the lift (diagnostics).
+    pub scale: f32,
     pub hold: f32,
     pub lift: f32,
 }
@@ -139,6 +226,9 @@ pub struct Aspects {
     /// Each layer and fullness: now (over 0.4 s) and its average.
     short: [f32; 6],
     long: [f32; 6],
+    /// The layers as they were up to `ENTER_WITHIN` seconds ago.
+    past: std::collections::VecDeque<([f32; 5], [f32; 5])>,
+    most: [f32; 5],
     /// Each layer may enter again once it has settled.
     armed: [bool; 5],
     rest: [f32; 5],
@@ -147,7 +237,22 @@ pub struct Aspects {
     thin_for: f32,
     exit_armed: bool,
     tension_past: f32,
+    harmony: f32,
     release_wait: f32,
+    /// Energy now and over the last seconds, the tension of the seconds
+    /// before, and the moment of breaking loose while it lasts.
+    energy_short: f32,
+    energy_long: f32,
+    tense_before: f32,
+    breaking: f32,
+    break_rest: f32,
+    break_spent: bool,
+    arrived: f32,
+    lead_known: f32,
+    full_most: f32,
+    pulse_known: f32,
+    full_held: f32,
+    beatless_for: f32,
     /// The note the lead holds now (its average pitch, Hz), for how long (s),
     /// whether it has been counted, and the last settled note.
     held_hz: f32,
@@ -155,6 +260,14 @@ pub struct Aspects {
     counted: bool,
     last_hz: f32,
     front: f32,
+    centre: f32,
+    middle: f32,
+    rhythm_in: f32,
+    beatless: f32,
+    whole: f32,
+    /// How sure it is that this song has no lead, 0..1.
+    leadless: f32,
+    in_front: f32,
     moves: f32,
     voiceless: f32,
     pub out: AspectsOut,
@@ -185,7 +298,7 @@ impl Aspects {
 
     pub fn push(&mut self, ear: &EarOut, h: &Heard, dt: f32, gated: bool) {
         let o = &mut self.out;
-        for m in [&mut o.entrance, &mut o.everyone_in, &mut o.exit, &mut o.release] {
+        for m in [&mut o.entrance, &mut o.everyone_in, &mut o.exit, &mut o.release, &mut o.loose] {
             *m *= (-dt / MOMENT_FADE).exp();
         }
         o.lift *= (-dt / LIFT_FADE).exp();
@@ -213,20 +326,42 @@ impl Aspects {
         let drive = h.pulse * (0.8 * hits * (0.7 + 0.3 * h.tempo) + 0.2 * h.density.min(1.0));
         let bass = map(ear.ranges[0], BASS_THERE);
         let heaviness = h.distorted * (0.5 + 0.5 * bass);
+        // A wall of sound covers the drums: nothing stands out as struck,
+        // and it drives as hard as anything. Where it is heavy and loud, or
+        // louder than loud music with the beat still clear, the beat is
+        // taken to be there.
+        let wall = (self.out.heaviness * loudness).max(map(ear.level, WALL) * h.pulse);
+        let hits = hits.max(wall);
+        let drive = drive.max(WALL_DRIVES * wall);
 
         // A solo: the lead line moving, with no voice for a while.
         let moved = self.step(h.lead_hz, dt);
         self.moves = follow(self.moves, moved / dt, dt, 2.0, 2.0);
         self.voiceless = if h.voice < 0.3 { self.voiceless + dt } else { 0.0 };
         let body = map(ear.ranges[1], BODY_THERE);
-        let front = follow(self.front, map(h.centre_db, LEAD_THERE), dt, 0.3, 0.3);
+        // Averaged (as power) over a bar or so, not held at its peaks: the
+        // share of the middle moves by 5 dB with every chord, and a lead is
+        // there through its phrases and the breaths between them. (At a
+        // song's start, over what there has been of it.)
+        let over = LEAD_OVER.min(0.5 * self.heard).max(dt);
+        let power = |db: f32| 10f32.powf(db.clamp(-90.0, 10.0) / 10.0);
+        // (Each side of the ratio on its own: the ratio of two moments jumps about.)
+        let whole = power(h.level_db);
+        self.centre = follow(self.centre, power(h.centre_db) * whole, dt, over, over);
+        self.whole = follow(self.whole, whole, dt, over, over);
+        self.middle = follow(self.middle, power(h.middle_db), dt, over, over);
+        let db = |p: f32| 10.0 * ((p + 1e-12) / (self.whole + 1e-12)).log10();
+        let front = map(db(self.centre), LEAD_THERE);
+        let filled = map(10.0 * (self.middle + 1e-9).log10(), MIDDLE_FULL);
         self.front = front;
         let solo = if self.voiceless > 2.0 { map(self.moves, SOLO_MOVES) * (0.5 + 0.5 * front) } else { 0.0 };
 
         self.out.solo = follow(self.out.solo, solo, dt, 0.5, 1.5);
         // The drums are there when something hits, even on a beat too loose
         // to be sure of (drive wants the beat clear; the layer does not).
-        let beat = map(hits * (0.4 + 0.6 * h.pulse) * (0.7 + 0.3 * h.tempo), BEAT_THERE);
+        // (At a song's start the beat has not been found yet: what hits is taken for it.)
+        let pulse = h.pulse.max(1.0 - self.heard / PULSE_FOUND);
+        let beat = map(hits * (0.4 + 0.6 * pulse) * (0.7 + 0.3 * h.tempo), BEAT_THERE);
         let layers = [beat, bass, body, map(ear.ranges[2], TOP_THERE), front];
         let fullness: f32 = layers.iter().zip(LAYER_WEIGHT).map(|(l, w)| l * w).sum();
 
@@ -245,17 +380,36 @@ impl Aspects {
             self.long = self.short;
         }
         if first {
+            (self.leadless, self.in_front, self.rhythm_in, self.beatless) = (0.0, 0.0, 0.0, 0.0);
             self.armed = [true; 5];
-            self.was_thin = true;
+            // (A band that plays from the first bar has not come in.)
+            self.was_thin = false;
             self.thin_for = 0.0;
             self.exit_armed = true;
             self.tension_past = h.tension;
         }
         let mut entered = 0.0;
+        if first {
+            self.past.clear();
+        }
+        // The most each layer has been lately, as it was `ENTER_WITHIN` ago.
+        for i in 0..5 {
+            self.most[i] = if first { self.short[i] } else { self.short[i].max(follow(self.most[i], 0.0, dt, ENTER_GONE, ENTER_GONE)) };
+        }
+        self.past.push_back((self.short[..5].try_into().unwrap(), self.most));
+        if self.past.len() as f32 * dt > ENTER_WITHIN {
+            self.past.pop_front();
+        }
+        let (before, most) = self.past[0];
         for i in 0..5 {
             let jump = self.short[i] - self.long[i];
+            // Coming in is sudden: what swells in over a few bars was there
+            // already. And it comes from nothing: a layer that was there a
+            // few seconds ago and is there again has only played a rest, or
+            // a softer chord.
+            let quick = self.short[i] - before[i] > ENTER_QUICK && most[i] < ENTER_ABSENT;
             self.rest[i] -= dt;
-            if self.armed[i] && self.rest[i] <= 0.0 && jump > ENTER_JUMP && self.short[i] > ENTER_LEVEL && self.heard > SETTLE {
+            if self.armed[i] && self.rest[i] <= 0.0 && jump > ENTER_JUMP && quick && self.short[i] > ENTER_LEVEL && self.heard > PULSE_FOUND + 1.5 {
                 self.armed[i] = false;
                 self.rest[i] = ENTER_REST;
                 entered += LAYER_WEIGHT[i];
@@ -272,10 +426,20 @@ impl Aspects {
             o.lift = (o.lift + entered).min(LIFT_MOST);
         }
         // (Nor is a build-up everyone, however full it sounds: it is the wait.)
-        if self.short[5] < EVERYONE.1 || rhythm < 0.3 || h.build > 0.4 {
-            self.thin_for += dt;
-            self.was_thin |= self.thin_for >= THIN_FOR;
-        } else if self.short[5] > EVERYONE.0 && rhythm > 0.6 {
+        // Whoever was in front before the band thinned out is taken to be back
+        // with it: a lead is only heard as one a few seconds into its phrase.
+        self.lead_known = if first { self.short[4] } else { follow(self.lead_known, self.short[4], dt, LEAD_REMEMBERED, LEAD_REMEMBERED) };
+        let back = self.short[5] + LAYER_WEIGHT[4] * (self.lead_known - self.short[4]).max(0.0);
+        // (The rhythm section alone reading low, with everything else there, is
+        // thin only if it lasts: under a wall of guitars the drums come and
+        // go in the reading for seconds at a time.)
+        self.beatless_for = if rhythm < 0.3 { self.beatless_for + dt } else { 0.0 };
+        if self.short[5] < EVERYONE.1 || h.build > 0.4 || self.beatless_for > 0.0 {
+            if self.short[5] < EVERYONE.1 || h.build > 0.4 {
+                self.thin_for += dt;
+            }
+            self.was_thin |= self.thin_for >= THIN_FOR || self.beatless_for >= THIN_RHYTHM;
+        } else if back > EVERYONE.0 && rhythm > 0.6 {
             self.thin_for = 0.0;
             let was = std::mem::take(&mut self.was_thin);
             if was && self.heard > SETTLE {
@@ -283,8 +447,21 @@ impl Aspects {
                 o.lift = LIFT_MOST;
             }
         }
-        let fall = self.long[5] - self.short[5];
-        if self.exit_armed && fall > EXIT_FALL {
+        // Against the average of late, or (layers leaving one after another
+        // over a few bars take the average down with them) against the most
+        // there has been lately.
+        // (The most of the last `EXIT_OVER` seconds: held that long, then let go.)
+        if first || self.short[5] >= self.full_most {
+            (self.full_most, self.full_held) = (self.short[5], 0.0);
+        } else {
+            self.full_held += dt;
+            if self.full_held > EXIT_OVER {
+                self.full_most = follow(self.full_most, self.short[5], dt, 2.0, 2.0);
+            }
+        }
+        let fall = (self.long[5] - self.short[5]).max(EXIT_SLOW * (self.full_most - self.short[5]));
+        // (Of a few layers playing, most of them leaving is as much of an exit.)
+        if self.exit_armed && fall > EXIT_FALL.min(EXIT_SHARE * self.long[5]).max(EXIT_LEAST) {
             self.exit_armed = false;
             o.exit = (fall / (2.0 * EXIT_FALL) + 0.5).min(1.0);
             o.lift = 0.0;
@@ -296,10 +473,16 @@ impl Aspects {
         let held = (2.0 * drive * (1.0 - fullness)).min(1.0);
         o.hold = if held > o.hold { follow(o.hold, held, dt, HOLD_GROW, HOLD_GROW) } else { follow(o.hold, held, dt, 1.0, 1.0) };
         let tension = h.tension + (1.0 - h.tension) * HOLD_SHARE * o.hold;
-        self.tension_past = follow(self.tension_past, tension, dt, 2.0, 2.0);
+        // Letting go is of what was held: a build-up, a beat with layers
+        // missing. The harmony counts as it is over a few bars; chord by
+        // chord it goes up and comes home all the time, and that is not a moment.
+        self.harmony = if first { h.harmony } else { follow(self.harmony, h.harmony, dt, RELEASE_OVER, RELEASE_OVER) };
+        let waiting = h.build + (1.0 - h.build) * HOLD_SHARE * o.hold;
+        let held_now = self.harmony + (1.0 - self.harmony) * waiting;
+        self.tension_past = follow(self.tension_past, held_now, dt, 2.0, 2.0);
         self.release_wait -= dt;
-        if self.tension_past - tension > RELEASE_FALL && self.release_wait <= 0.0 {
-            o.release = ((self.tension_past - tension) / (2.0 * RELEASE_FALL) + 0.5).min(1.0);
+        if self.tension_past - held_now > RELEASE_FALL && self.release_wait <= 0.0 {
+            o.release = ((self.tension_past - held_now) / (2.0 * RELEASE_FALL) + 0.5).min(1.0);
             self.release_wait = 4.0;
         }
 
@@ -310,7 +493,75 @@ impl Aspects {
         o.layers = self.short[..5].try_into().unwrap();
         o.tension = tension;
         let mix = ENERGY_MIX[0] * o.fullness + ENERGY_MIX[1] * o.drive + ENERGY_MIX[2] * o.loudness;
-        o.energy = (mix + o.lift * (1.0 - mix)).clamp(0.0, 1.0);
+        self.in_front = follow(self.in_front, map(front, IN_FRONT).max(filled), dt, FRONT_COMES, FRONT_GOES);
+        // (Not before the song has had time to bring one in.)
+        self.leadless = if self.in_front > 0.5 {
+            follow(self.leadless, 0.0, dt, LEAD_KNOWN, LEAD_KNOWN)
+        } else if self.heard > LEAD_WAIT {
+            follow(self.leadless, 1.0, dt, LEADLESS, LEADLESS)
+        } else {
+            self.leadless
+        };
+        // A wall of distorted guitars is in front too, wherever it is panned.
+        let front = self.in_front.max(self.leadless).max(o.heaviness);
+        // The other half: a voice and a pad with no beat under them are as
+        // far from the whole thing as a beat with nobody over it. (And a
+        // piece with no beat at all is made so, as one with no lead is.)
+        // (A bass line on a clear beat is the rhythm section too, whatever the drums do.)
+        // Drums and bass together: hats ticking on with the lows filtered out
+        // are not it (what a DJ does to hold a room back).
+        // (And on a beat: the attacks of a piano played alone hit as drums do,
+        // with no pulse to them. Under a wall of guitars the pulse is unclear
+        // and the beat is taken to be there.)
+        // (The pulse as it has been of late: right after a build-up the beat
+        // is there before it is clear again.)
+        self.pulse_known = follow(self.pulse_known, h.pulse, dt, 2.0, PULSE_KEPT);
+        let on_beat = map(h.pulse.max(self.pulse_known), ON_BEAT).max(wall);
+        let rhythm = (self.short[0] * on_beat * (NO_BASS + (1.0 - NO_BASS) * self.short[1])).max(self.short[1] * h.pulse);
+        let rhythm = map(rhythm, RHYTHM_THERE);
+        self.rhythm_in = follow(self.rhythm_in, rhythm, dt, FRONT_COMES, RHYTHM_GOES);
+        self.beatless = if self.rhythm_in > 0.5 {
+            follow(self.beatless, 0.0, dt, LEAD_KNOWN, LEAD_KNOWN)
+        } else if self.heard > LEAD_WAIT {
+            follow(self.beatless, 1.0, dt, LEADLESS, LEADLESS)
+        } else {
+            self.beatless
+        };
+        // Music with no rhythm section at all has no backing for anyone to
+        // be in front of: what plays is the whole of it.
+        o.scale = BACKING_ALONE + (1.0 - BACKING_ALONE) * front.max(self.beatless).min(self.rhythm_in.max(self.beatless));
+        o.energy = ((mix + o.lift * (1.0 - mix)) * o.scale).clamp(0.0, 1.0);
+
+        // Breaking loose: energy arrives, and there was tension before it.
+        self.energy_short = follow(self.energy_short, o.energy, dt, 0.5, 0.5);
+        self.energy_long = if self.heard < SETTLE { self.energy_short } else { follow(self.energy_long, o.energy, dt, BREAK_MEMORY, BREAK_MEMORY) };
+        let rise = self.energy_short - self.energy_long;
+        // Energy arriving: the rise, or a layer coming in. (Where the rhythm
+        // section already fills the scale, a voice coming in over it hardly
+        // moves the energy, and is the biggest thing that happens.)
+        // The whole band coming in is energy arriving whatever the reading
+        // does: after a build-up as loud as the drop (a limited master) there
+        // is no rise to see.
+        self.arrived = if o.everyone_in > 0.9 { BAND_ARRIVES } else { self.arrived - dt };
+        let arriving = map(rise, BREAK_RISE).max(o.entrance * map(rise, BREAK_WITH)).max(if self.arrived > 0.0 { 1.0 } else { 0.0 });
+        let loose = arriving * map(self.tense_before, BREAK_TENSE) * map(self.energy_short, BREAK_INTO);
+        // The tension before the rise: while the energy is rising it stays
+        // as it was (the band that has just come in brings its own).
+        if rise < BREAK_RISE.0 {
+            self.tense_before = follow(self.tense_before, tension, dt, 4.0, 4.0);
+            // …and one rise breaks loose once.
+            self.break_spent = false;
+        }
+        self.break_rest -= dt;
+        // (Not while it is still building up: the swell of a build-up is not the drop.)
+        if loose > BREAK_AT && self.break_rest <= 0.0 && !self.break_spent && h.build < 0.4 {
+            (self.breaking, self.break_rest, self.break_spent) = (1.5, BREAK_REST, true);
+        }
+        if self.breaking > 0.0 {
+            // It keeps growing for a moment while the energy is still arriving.
+            self.breaking -= dt;
+            o.loose = o.loose.max(loose);
+        }
     }
 }
 
@@ -347,13 +598,13 @@ mod tests {
         let mut a = crate::analysis::Analyzer::new(scenarios::SAMPLE_RATE);
         let dt = crate::analysis::HOP as f32 / scenarios::SAMPLE_RATE;
         let mut out = Vec::new();
-        let mut was = [0.0f32; 4];
+        let mut was = [0.0f32; 5];
         let mut n = 0;
         for chunk in s.render().chunks(crate::analysis::HOP) {
             a.push(chunk, |f, _| {
                 n += 1;
-                let now = [f.entrance, f.everyone_in, f.exit, f.release];
-                for (i, name) in ["entrance", "everyone in", "exit", "release"].into_iter().enumerate() {
+                let now = [f.entrance, f.everyone_in, f.exit, f.release, f.loose];
+                for (i, name) in ["entrance", "everyone in", "exit", "release", "loose"].into_iter().enumerate() {
                     if now[i] > 0.5 && was[i] <= 0.5 {
                         out.push((n as f32 * dt, name));
                     }
@@ -391,6 +642,22 @@ mod tests {
     fn steady_music_has_no_moments() {
         let m = moments("syn-steady");
         assert!(m.iter().all(|(t, _)| *t < 4.0), "{m:?}");
+    }
+
+    #[test]
+    fn energy_arriving_after_a_build_up_breaks_loose() {
+        // Groove 0, build 16, gap 32, drop 33.
+        let m = moments("syn-build-drop");
+        assert_eq!(fired(&m, "loose", 33.0, 37.0), 1, "{m:?}");
+        assert_eq!(fired(&m, "loose", 5.0, 33.0), 0, "{m:?}");
+        // The band coming in after a calm intro: energy, but no tension before it.
+        let m = moments("syn-intro");
+        assert_eq!(fired(&m, "loose", 0.0, 40.0), 0, "{m:?}");
+        // Verse 0, chorus 16, verse 32, chorus 48, breakdown 64, chorus 72:
+        // only the breakdown holds anything back, and its chorus lands once.
+        let m = moments("syn-sections");
+        assert_eq!(fired(&m, "loose", 0.0, 72.0), 0, "{m:?}");
+        assert!(fired(&m, "loose", 72.0, 100.0) <= 1, "{m:?}");
     }
 
     #[test]
@@ -441,7 +708,7 @@ mod tests {
         let mut a = crate::analysis::Analyzer::new(rate as f32);
         let per = (rate as f32 / crate::analysis::HOP as f32) as usize * every;
         let mut acc = [0.0f32; 14];
-        let mut moments = [0.0f32; 5];
+        let mut moments = [0.0f32; 6];
         let mut hop = 0;
         println!("ASP    t energy  loud  full drive heavy  solo tensn  hold  lift | beat bass body  top lead | moments");
         for chunk in stereo.chunks(2 * crate::analysis::HOP) {
@@ -451,13 +718,13 @@ mod tests {
                 for (s, x) in acc.iter_mut().zip(v) {
                     *s += x / per as f32;
                 }
-                for (m, x) in moments.iter_mut().zip([f.entrance, f.everyone_in, f.exit, f.release, f.drop]) {
+                for (m, x) in moments.iter_mut().zip([f.entrance, f.everyone_in, f.exit, f.release, f.drop, f.loose]) {
                     *m = m.max(x);
                 }
                 if hop % per == 0 {
                     let t = hop / per * every;
                     if t >= from && t <= to {
-                        let names = ["ENTRANCE", "EVERYONE-IN", "EXIT", "RELEASE", "DROP"];
+                        let names = ["ENTRANCE", "EVERYONE-IN", "EXIT", "RELEASE", "DROP", "LOOSE"];
                         let fired: Vec<String> = names.iter().zip(moments).filter(|(_, m)| *m > 0.3).map(|(n, m)| format!("{n} {m:.1}")).collect();
                         println!(
                             "ASP {t:4}  {:.2}   {:.2}  {:.2}  {:.2}  {:.2}  {:.2}  {:.2}  {:.2}  {:.2} | {:.2} {:.2} {:.2} {:.2} {:.2} | {}",
@@ -465,7 +732,7 @@ mod tests {
                         );
                     }
                     acc = [0.0; 14];
-                    moments = [0.0; 5];
+                    moments = [0.0; 6];
                 }
             });
         }

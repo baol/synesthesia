@@ -117,6 +117,8 @@ pub struct Raw {
     /// tension's holding back.
     pub layers: [f32; 5],
     pub hold: f32,
+    /// The centre and the whole of 300 Hz–3 kHz against the mix (dB), and the energy scale (diagnostics).
+    pub front: [f32; 3],
 }
 
 pub const LEAD_ROWS: usize = 96;
@@ -150,6 +152,7 @@ impl Default for Raw {
             tension_parts: [0.0; 4],
             key_fit: 0.0,
             energy_parts: [0.0; 5],
+            front: [0.0; 3],
             layers: [0.0; 5],
             hold: 0.0,
         }
@@ -558,6 +561,7 @@ impl Analyzer {
             tension_parts: [0.0; 4],
             key_fit: 0.0,
             energy_parts: [0.0; 5],
+            front: [0.0; 3],
             layers: [0.0; 5],
             hold: 0.0,
         };
@@ -672,7 +676,9 @@ impl Analyzer {
             let mut v: Vec<f32> = self.flat_history.iter().copied().collect();
             self.flatness = median(&mut v);
         }
-        let heavy = smoothstep(MOSH_FLAT.0, MOSH_FLAT.1, self.flatness);
+        // …and loud there: a wall of guitars fills the middle of the spectrum.
+        // The hiss and hats over a kick and a bass alone are as noisy, and thin.
+        let heavy = smoothstep(MOSH_FLAT.0, MOSH_FLAT.1, self.flatness) * smoothstep(MOSH_BODY.0, MOSH_BODY.1, self.ear.out.ranges[1]);
         // Loud (not drive: onsets don't stand out in a wall of distorted guitars,
         // so activity reads low exactly there), on some beat, heavy.
         let parts = [smoothstep(0.5, 0.8, self.rel_loud), smoothstep(0.25, 0.5, f.pulse_clarity), heavy];
@@ -696,9 +702,16 @@ impl Analyzer {
         // stereo image, between 300 Hz and 3 kHz: its level against loud music.
         let (k0, k1) = ((300.0 / bin_hz) as usize, (3000.0 / bin_hz) as usize);
         let in_front: f32 = self.lead.power[k0..k1].iter().sum();
-        let centre = 10.0 * (in_front / self.ear.reference().max(1e-12) + 1e-9).log10();
+        let centre = 10.0 * (in_front + 1e-12).log10() - level_db;
+        // How filled that range is at all, wherever things are panned:
+        // against the ear's reference (loud music), not against the mix. (A
+        // kick and a bass coming in under a voice take a share of the mix and
+        // nothing from the middle.)
+        let middle = 10.0 * ((self.power[k0..k1].iter().sum::<f32>() + 1e-12) / self.ear.reference().max(1e-9)).log10();
         let heard = crate::aspects::Heard {
             centre_db: centre,
+            middle_db: middle,
+            level_db,
             pulse: f.pulse_clarity,
             tempo: f.tempo,
             density: f.note_density,
@@ -707,6 +720,7 @@ impl Analyzer {
             lead_hz: self.raw.melody_hz,
             tension,
             build: energy.build,
+            harmony: harmony.tension,
         };
         self.aspects.push(&self.ear.out, &heard, dt, gated);
         let a = self.aspects.out;
@@ -721,9 +735,11 @@ impl Analyzer {
         f.everyone_in = a.everyone_in;
         f.exit = a.exit;
         f.release = a.release;
+        f.loose = a.loose;
         self.raw.energy_parts = [a.loudness, a.fullness, a.drive, a.heaviness, a.lift];
         self.raw.layers = a.layers;
         self.raw.hold = a.hold;
+        self.raw.front = [centre, middle, a.scale];
         f.bass = follow(f.bass, bands[0], dt, 0.01, 0.25);
         f.low_mids = follow(f.low_mids, bands[1], dt, 0.05, 0.4);
         f.high_mids = follow(f.high_mids, bands[2], dt, 0.05, 0.4);
@@ -903,6 +919,8 @@ const DROP_LEVEL: f32 = 0.55;
 const DROP_PULSE: f32 = 0.5;
 /// The mosh pit fades over this long (s)…
 const MOSH_FADE: f32 = 4.0;
+/// Heavy needs the middle range (300 Hz–2 kHz) this loud to the ear, from … to.
+const MOSH_BODY: (f32, f32) = (0.25, 0.5);
 /// …and it starting counts as a drop when it rises past `PIT_ON` after at
 /// least `PIT_LULL` s below `PIT_OFF`.
 const PIT_ON: f32 = 0.8;

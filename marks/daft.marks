@@ -1,0 +1,8 @@
+# Marked by ear. One mark a line: seconds, a tab, what happens there.
+# rise / fall: the energy steps up / down. small: a small step up.
+# same: the energy stays where it was. build: tension starts to build.
+# release, loose, entrance, everyone, exit: that moment happens here.
+# A line "# complete: loose exit" says every moment of those kinds is marked
+# (then one firing elsewhere counts as a false alarm).
+34	small
+51	rise

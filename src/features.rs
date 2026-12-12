@@ -36,6 +36,8 @@ pub struct AudioFeatures {
     pub everyone_in: f32,
     pub exit: f32,
     pub release: f32,
+    /// Breaking loose: energy arrives where there was tension. Fires and fades.
+    pub loose: f32,
     /// The four frequency bands (20–150 Hz, 150–500 Hz, 500 Hz–2 kHz, 2–8 kHz),
     /// on one shared scale and weighted by how much each is changing, so a
     /// static background layer reads lower than a moving part.

@@ -21,6 +21,10 @@
   #overview { height: 34px; margin-bottom: 8px; cursor: pointer; border: 1px solid var(--line); border-radius: 4px; }
   #main { cursor: pointer; }
   .help { color: var(--dim); font-size: 12px; padding: 0 16px 8px; max-width: 980px; }
+  #marks { padding: 0 16px 8px; font-size: 12px; color: var(--dim); display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+  #marks kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; color: #e8c27a; font: inherit; }
+  #marks textarea { width: 190px; height: 74px; background: #14161b; color: #d7dae0; border: 1px solid var(--line); border-radius: 4px; font: 11px ui-monospace, monospace; }
+  #marks button { background: #14161b; color: #d7dae0; border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -32,6 +36,15 @@
   <label>window <input id="span" type="range" min="4" max="120" value="16"> <span id="spanv">16 s</span></label>
 </header>
 <p class="help">Click anywhere to jump there; space plays and pauses. Top: the spectrum as recorded (dB) and as the visuals see it, with the lead line's pitch drawn over it (orange where someone is singing, white elsewhere). Then the three layers: <b>signals</b> (what we hear: bands, with raw levels as faint fills; onset and beat ticks, whose height is their strength), <b>transformations</b> (signals mixed, curved and given attack and release), and <b>controls</b> (each scene's world they drive, with the default settings: the bubbles' physics, the glass window's panes and light).</p>
+<div id="marks">
+  <div style="max-width:46em">Mark by ear while it plays:
+    <kbd>R</kbd> energy rises, <kbd>F</kbd> falls, <kbd>B</kbd> tension starts to build, <kbd>L</kbd> it lets go (release),
+    <kbd>H</kbd> it breaks loose (havoc), <kbd>E</kbd> something comes in, <kbd>A</kbd> everyone is in, <kbd>X</kbd> layers leave.
+    <kbd>⌫</kbd> removes the last mark. Marks are kept in this browser; save them as <code id="marksfile">marks/….marks</code> in the project
+    and <code>cargo test --release marks_by_ear -- --nocapture</code> scores the analysis against them.</div>
+  <textarea id="marktext" spellcheck="false" placeholder="seconds&#9;what"></textarea>
+  <div><button id="marksave">Download</button> <button id="markclear">Clear</button></div>
+</div>
 <div id="wrap">
   <canvas id="overview"></canvas>
   <canvas id="main"></canvas>
@@ -50,7 +63,7 @@ const LANES = [
   { title: "layers (fullness)", kind: "lines", h: 64,
     series: [["l_beat", "#ffffff", "beat"], ["l_bass", BAND[0], "bass"], ["l_body", BAND[1], "body"], ["l_top", BAND[3], "top"], ["l_lead", "#ff9fe0", "lead"]] },
   { title: "moments", kind: "lines", h: 64,
-    series: [["s_entrance", "#9fd8ff", "entrance"], ["s_everyone_in", "#ffffff", "everyone in"], ["s_exit", "#8b919e", "exit"], ["s_let_go", "#66ff8c", "release"], ["s_drop", "#ff5f6d", "drop"], ["s_solo", "#ff9fe0", "solo"]] },
+    series: [["s_entrance", "#9fd8ff", "entrance"], ["s_everyone_in", "#ffffff", "everyone in"], ["s_exit", "#8b919e", "exit"], ["s_let_go", "#66ff8c", "release"], ["s_drop", "#ff5f6d", "drop"], ["s_break_loose", "#ffb347", "breaking loose"], ["s_solo", "#ff9fe0", "solo"]] },
   { title: "tension", kind: "lines", h: 84, labels: true,
     series: [["s_tension", "#ff5f6d", "tension"], ["p_function", "#e8c27a", "function"], ["p_dissonance", "#c9a0ff", "dissonance"], ["p_suspense", "#9fd8ff", "suspense"], ["p_build", "#66ff8c", "build-up"], ["p_hold", "#ff9fe0", "holding back"]], bold: 1 },
   { section: "SIGNALS (music)" },
@@ -113,6 +126,7 @@ function load(n) {
     const d = window.TRACK_DATA[n];
     T = { ...d, specRaw: decode(d.specRaw), specNorm: decode(d.specNorm), specLead: d.specLead ? decode(d.specLead) : null, specChroma: d.specChroma ? decode(d.specChroma) : null, lanes: Object.fromEntries(Object.entries(d.lanes).map(([k, v]) => [k, decode(v)])) };
     audio.src = d.audio;
+    loadMarks();
     about.textContent = d.about || "";
     resize();
   };
@@ -126,6 +140,25 @@ function resize() {
   main.style.height = h + "px"; main.width = w * dpr; main.height = h * dpr;
   ov.width = ov.clientWidth * dpr; ov.height = ov.clientHeight * dpr;
   drawOverview(); draw();
+}
+
+// Marks made by ear: seconds and what, per track, kept in localStorage.
+const MARK_KEYS = { KeyR: "rise", KeyF: "fall", KeyB: "build", KeyL: "release", KeyH: "loose", KeyE: "entrance", KeyA: "everyone", KeyX: "exit" };
+let marks = [], added = [];
+const markText = document.getElementById("marktext");
+function marksToText() { return marks.map(([t, w]) => t.toFixed(1) + "\t" + w).join("\n"); }
+function storeMarks() { marks.sort((a, b) => a[0] - b[0]); localStorage.setItem("marks:" + name, marksToText()); markText.value = marksToText(); draw(); }
+function parseMarks(text) { return text.split("\n").map(l => l.trim().split(/\s+/)).filter(p => p.length >= 2 && !isNaN(parseFloat(p[0])) && p[0][0] !== "#").map(p => [parseFloat(p[0]), p[1]]); }
+function loadMarks() { marks = parseMarks(localStorage.getItem("marks:" + name) || ""); markText.value = marksToText(); document.getElementById("marksfile").textContent = "marks/" + name + ".marks"; }
+function drawMarks(g, t0, plotW, H) {
+  g.save(); g.font = "11px -apple-system, sans-serif"; g.textBaseline = "top";
+  for (const [t, w] of marks) {
+    if (t < t0 || t > t0 + span) continue;
+    const x = GUTTER + (t - t0) / span * plotW;
+    g.fillStyle = "rgba(232,194,122,0.55)"; g.fillRect(x, 0, 1, H);
+    g.fillStyle = "#e8c27a"; g.fillText(w, x + 3, 2);
+  }
+  g.restore();
 }
 
 function drawOverview() {
@@ -193,6 +226,7 @@ function draw() {
   const og = ov.getContext("2d"); drawOverview();
   og.fillStyle = "rgba(232,194,122,0.25)"; og.fillRect(t0 / T.duration * ov.width, 0, span / T.duration * ov.width, ov.height);
   og.fillStyle = "#e8c27a"; og.fillRect(now / T.duration * ov.width, 0, 2, ov.height);
+  drawMarks(g, t0, plotW, main.height / dpr);
 }
 
 function drawSpec(g, lane, y, t0, plotW, dpr) {
@@ -295,6 +329,23 @@ main.addEventListener("click", e => T && seekFrom(e, main, false));
 ov.addEventListener("click", e => T && seekFrom(e, ov, true));
 spanInput.addEventListener("input", () => { span = +spanInput.value; document.getElementById("spanv").textContent = span + " s"; draw(); });
 document.addEventListener("keydown", e => { if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); audio.paused ? audio.play() : audio.pause(); } });
+document.addEventListener("keydown", e => {
+  if (!T || e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (MARK_KEYS[e.code]) { const m = [Math.round((audio.currentTime || 0) * 10) / 10, MARK_KEYS[e.code]]; marks.push(m); added.push(m); storeMarks(); }
+  else if (e.code === "Backspace" && marks.length) {
+    e.preventDefault();
+    // The last one made in this sitting, else the last in the track.
+    const m = added.pop(), i = m ? marks.indexOf(m) : -1;
+    marks.splice(i >= 0 ? i : marks.length - 1, 1); storeMarks();
+  }
+});
+markText.addEventListener("change", () => { marks = parseMarks(markText.value); storeMarks(); });
+document.getElementById("markclear").onclick = () => { if (confirm("Remove all marks of " + name + "?")) { marks = []; storeMarks(); } };
+document.getElementById("marksave").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["# Marked by ear (see marks/daft.marks for the format).\n" + marksToText() + "\n"], { type: "text/plain" }));
+  a.download = name + ".marks"; a.click(); URL.revokeObjectURL(a.href);
+};
 audio.addEventListener("seeked", draw);
 window.addEventListener("resize", resize);
 (function loop() { if (!audio.paused) draw(); requestAnimationFrame(loop); })();
